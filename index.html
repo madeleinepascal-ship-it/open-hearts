@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Open Heart</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    html, body {
+      height: 100%;
+      background: #000;
+      color: #fff;
+      font-family: -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+      overflow: hidden;
+    }
+
+    #app {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
+      height: 100dvh;
+      padding-top: max(48px, env(safe-area-inset-top, 48px));
+      padding-bottom: max(52px, env(safe-area-inset-bottom, 52px));
+    }
+
+    #title {
+      font-size: 10px;
+      letter-spacing: 3.5px;
+      color: #fff;
+      opacity: 0.12;
+      text-align: center;
+    }
+
+    #heart-wrapper {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    #ripple {
+      position: absolute;
+      border-radius: 50%;
+      background: rgba(255,255,255,0.06);
+      pointer-events: none;
+      opacity: 0;
+      transform: scale(0.2);
+      transition: none;
+    }
+
+    #ripple.firing {
+      animation: ripple-anim 0.7s ease-out forwards;
+    }
+
+    @keyframes ripple-anim {
+      0%   { opacity: 0.5; transform: scale(0.2); }
+      100% { opacity: 0;   transform: scale(1.5); }
+    }
+
+    #toast {
+      font-size: 14px;
+      color: #fff;
+      opacity: 0;
+      letter-spacing: 0.8px;
+      text-align: center;
+      height: 20px;
+      line-height: 20px;
+      transition: opacity 0.2s ease;
+    }
+
+    #toast.visible {
+      opacity: 0.55;
+    }
+
+    #labels-row {
+      display: flex;
+      flex-direction: row;
+      justify-content: space-between;
+      width: 88%;
+    }
+
+    .label-col {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      flex: 1;
+      cursor: pointer;
+    }
+
+    .dot-row {
+      display: flex;
+      flex-direction: row;
+      align-items: center;
+      margin-bottom: 4px;
+    }
+
+    .dot {
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      margin-right: 5px;
+    }
+
+    .label-text {
+      color: #fff;
+      font-size: 13px;
+      letter-spacing: 0.3px;
+    }
+
+    .sub-text {
+      color: #444;
+      font-size: 8.5px;
+      text-align: center;
+      margin-bottom: 8px;
+      letter-spacing: 0.3px;
+    }
+
+    .count-text {
+      color: #fff;
+      font-size: 26px;
+      font-weight: 200;
+      opacity: 0.8;
+      line-height: 1;
+    }
+
+    .count-text.done {
+      opacity: 1;
+    }
+
+    .open-text {
+      color: #fff;
+      font-size: 9px;
+      opacity: 0.45;
+      letter-spacing: 1.8px;
+      margin-top: 3px;
+    }
+
+    .open-text.hidden {
+      visibility: hidden;
+    }
+  </style>
+</head>
+<body>
+<div id="app">
+  <div id="title">OPEN HEART</div>
+
+  <div id="heart-wrapper">
+    <div id="ripple"></div>
+    <svg id="heart-svg" viewBox="-155 -155 310 310">
+      <!-- Visual paths rendered by JS -->
+    </svg>
+    <!-- Click zones rendered by JS -->
+  </div>
+
+  <div id="toast"></div>
+
+  <div id="labels-row">
+    <!-- Labels rendered by JS -->
+  </div>
+</div>
+
+<script>
+  const HEART_SIZE = Math.min(window.innerWidth * 0.78, 310);
+  const C = HEART_SIZE / 2;
+
+  const RINGS = [
+    { key: 'words', label: 'words', sub: 'text · dm · message',      target: 5, color: '#FFFFFF', scale: 1.00 },
+    { key: 'talk',  label: 'talk',  sub: 'call · facetime · voice',   target: 3, color: '#888888', scale: 0.65 },
+    { key: 'hang',  label: 'hang',  sub: 'in person · face to face',  target: 2, color: '#444444', scale: 0.35 },
+  ];
+
+  const TOASTS = {
+    words: ['sent.', 'noted.', 'that counts.'],
+    talk:  ['heard.', 'real talk.', 'felt.'],
+    hang:  ['there.', 'present.', 'in person.'],
+  };
+
+  const STORAGE_KEY = 'open_heart_data';
+
+  // ── State ─────────────────────────────────────────────────────────────────
+  const counts     = { words: 0, talk: 0, hang: 0 };
+  const strokes    = { words: 1.5, talk: 1.5, hang: 1.5 };   // current rendered stroke
+  const strokeVel  = { words: 0,   talk: 0,   hang: 0   };   // spring velocity
+  const strokeTgt  = { words: 1.5, talk: 1.5, hang: 1.5 };   // spring target
+  const glowActive = { words: false, talk: false, hang: false };
+  const glowPhase  = { words: 0,     talk: 0,     hang: 0     }; // 0-1 pulsing
+
+  let animRunning = false;
+  let toastTimer = null;
+
+  // ── Heart path ────────────────────────────────────────────────────────────
+  function heartPath(scale) {
+    const s = scale * C * 0.85;
+    return [
+      `M 0 ${-s * 0.25}`,
+      `C ${s * 0.1} ${-s * 0.55}, ${s * 0.7} ${-s * 0.55}, ${s * 0.7} ${-s * 0.1}`,
+      `C ${s * 0.7} ${s * 0.25}, ${s * 0.35} ${s * 0.55}, 0 ${s * 0.85}`,
+      `C ${-s * 0.35} ${s * 0.55}, ${-s * 0.7} ${s * 0.25}, ${-s * 0.7} ${-s * 0.1}`,
+      `C ${-s * 0.7} ${-s * 0.55}, ${-s * 0.1} ${-s * 0.55}, 0 ${-s * 0.25}`,
+      'Z',
+    ].join(' ');
+  }
+
+  function strokeForCount(count, target) {
+    return 1.5 + Math.min(count / target, 1) * 12.5;
+  }
+
+  // ── SVG setup ─────────────────────────────────────────────────────────────
+  const svgEl = document.getElementById('heart-svg');
+  svgEl.setAttribute('width', HEART_SIZE);
+  svgEl.setAttribute('height', HEART_SIZE);
+
+  const rippleEl = document.getElementById('ripple');
+  rippleEl.style.width  = HEART_SIZE + 'px';
+  rippleEl.style.height = HEART_SIZE + 'px';
+
+  const heartWrapper = document.getElementById('heart-wrapper');
+  heartWrapper.style.width  = HEART_SIZE + 'px';
+  heartWrapper.style.height = HEART_SIZE + 'px';
+
+  const NS = 'http://www.w3.org/2000/svg';
+
+  // Visual paths: glow layer + main stroke layer per ring
+  const glowPaths = {};
+  const mainPaths = {};
+
+  RINGS.forEach(ring => {
+    const d = heartPath(ring.scale);
+
+    const gp = document.createElementNS(NS, 'path');
+    gp.setAttribute('d', d);
+    gp.setAttribute('fill', 'none');
+    gp.setAttribute('stroke', ring.color);
+    gp.setAttribute('stroke-linecap', 'round');
+    gp.setAttribute('stroke-linejoin', 'round');
+    gp.setAttribute('opacity', '0');
+    gp.style.pointerEvents = 'none';
+    svgEl.appendChild(gp);
+    glowPaths[ring.key] = gp;
+
+    const mp = document.createElementNS(NS, 'path');
+    mp.setAttribute('d', d);
+    mp.setAttribute('fill', 'none');
+    mp.setAttribute('stroke', ring.color);
+    mp.setAttribute('stroke-width', '1.5');
+    mp.setAttribute('stroke-linecap', 'round');
+    mp.setAttribute('stroke-linejoin', 'round');
+    mp.setAttribute('opacity', '0.85');
+    mp.style.pointerEvents = 'none';
+    svgEl.appendChild(mp);
+    mainPaths[ring.key] = mp;
+  });
+
+  // Click zones: filled invisible hearts, innermost rendered last (on top)
+  // so inner zones take priority over outer zones
+  const clickZones = document.createElement('div');
+  clickZones.style.cssText = `
+    position: absolute; top: 0; left: 0;
+    width: ${HEART_SIZE}px; height: ${HEART_SIZE}px;
+  `;
+  heartWrapper.appendChild(clickZones);
+
+  const zoneSvg = document.createElementNS(NS, 'svg');
+  zoneSvg.setAttribute('width', HEART_SIZE);
+  zoneSvg.setAttribute('height', HEART_SIZE);
+  zoneSvg.setAttribute('viewBox', `-155 -155 310 310`);
+  zoneSvg.style.cssText = 'position:absolute;top:0;left:0;';
+  clickZones.appendChild(zoneSvg);
+
+  // Render outermost first so innermost is on top and captures clicks first
+  [...RINGS].reverse().forEach(ring => {
+    const zp = document.createElementNS(NS, 'path');
+    zp.setAttribute('d', heartPath(ring.scale));
+    zp.setAttribute('fill', 'rgba(0,0,0,0.001)');
+    zp.setAttribute('stroke', 'none');
+    zp.style.cursor = 'pointer';
+    zp.addEventListener('click', () => handleTap(ring.key));
+    zoneSvg.appendChild(zp);
+  });
+
+  // ── Labels ────────────────────────────────────────────────────────────────
+  const labelsRow = document.getElementById('labels-row');
+  const countEls = {};
+  const openEls  = {};
+
+  RINGS.forEach(ring => {
+    const col = document.createElement('div');
+    col.className = 'label-col';
+    col.addEventListener('click', () => handleTap(ring.key));
+
+    const dotRow = document.createElement('div');
+    dotRow.className = 'dot-row';
+
+    const dot = document.createElement('div');
+    dot.className = 'dot';
+    dot.style.backgroundColor = ring.color;
+    dotRow.appendChild(dot);
+
+    const lbl = document.createElement('span');
+    lbl.className = 'label-text';
+    lbl.textContent = ring.label;
+    dotRow.appendChild(lbl);
+
+    const sub = document.createElement('div');
+    sub.className = 'sub-text';
+    sub.textContent = ring.sub;
+
+    const cnt = document.createElement('div');
+    cnt.className = 'count-text';
+    cnt.textContent = '0';
+    countEls[ring.key] = cnt;
+
+    const open = document.createElement('div');
+    open.className = 'open-text hidden';
+    open.textContent = 'open';
+    openEls[ring.key] = open;
+
+    col.appendChild(dotRow);
+    col.appendChild(sub);
+    col.appendChild(cnt);
+    col.appendChild(open);
+    labelsRow.appendChild(col);
+  });
+
+  // ── Persistence ───────────────────────────────────────────────────────────
+  function loadData() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return;
+      const { date, counts: saved } = JSON.parse(raw);
+      if (date === new Date().toDateString()) {
+        RINGS.forEach(ring => {
+          counts[ring.key] = saved[ring.key] || 0;
+          const sw = strokeForCount(counts[ring.key], ring.target);
+          strokes[ring.key] = sw;
+          strokeTgt[ring.key] = sw;
+          if (counts[ring.key] >= ring.target) glowActive[ring.key] = true;
+        });
+        renderAll();
+      }
+    } catch (_) {}
+  }
+
+  function saveData() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        date: new Date().toDateString(),
+        counts: { words: counts.words, talk: counts.talk, hang: counts.hang },
+      }));
+    } catch (_) {}
+  }
+
+  // ── Animation loop ────────────────────────────────────────────────────────
+  const SPRING_STIFFNESS = 80;
+  const SPRING_DAMPING   = 5;
+  const GLOW_SPEED       = 0.0008; // phase units per ms
+
+  let lastTime = null;
+
+  function animLoop(now) {
+    if (!lastTime) lastTime = now;
+    const dt = Math.min(now - lastTime, 50); // cap delta to 50ms
+    lastTime = now;
+
+    let needsRender = false;
+
+    RINGS.forEach(ring => {
+      const k = ring.key;
+
+      // Spring for stroke
+      const diff = strokeTgt[k] - strokes[k];
+      const force = diff * SPRING_STIFFNESS - strokeVel[k] * SPRING_DAMPING;
+      strokeVel[k] += force * (dt / 1000);
+      strokes[k]   += strokeVel[k] * (dt / 1000);
+      if (Math.abs(diff) > 0.01 || Math.abs(strokeVel[k]) > 0.01) {
+        needsRender = true;
+      } else {
+        strokes[k]   = strokeTgt[k];
+        strokeVel[k] = 0;
+      }
+
+      // Glow pulse
+      if (glowActive[k]) {
+        glowPhase[k] = (glowPhase[k] + GLOW_SPEED * dt) % (Math.PI * 2);
+        needsRender = true;
+      }
+    });
+
+    if (needsRender) renderAll();
+
+    if (needsRender) {
+      requestAnimationFrame(animLoop);
+    } else {
+      animRunning = false;
+      lastTime = null;
+    }
+  }
+
+  function ensureAnimRunning() {
+    if (!animRunning) {
+      animRunning = true;
+      lastTime = null;
+      requestAnimationFrame(animLoop);
+    }
+  }
+
+  // ── Render ────────────────────────────────────────────────────────────────
+  function renderAll() {
+    RINGS.forEach(ring => {
+      const k  = ring.key;
+      const sw = strokes[k];
+      const done = counts[k] >= ring.target;
+      const gv = done ? (Math.sin(glowPhase[k]) * 0.5 + 0.5) : 0; // 0-1 sine pulse
+
+      // Glow path
+      glowPaths[k].setAttribute('stroke-width', String(sw + 8));
+      glowPaths[k].setAttribute('opacity', String(done ? (0.12 + gv * 0.18) : 0));
+
+      // Main path
+      mainPaths[k].setAttribute('stroke-width', String(sw));
+      mainPaths[k].setAttribute('opacity', String(done ? '1' : '0.85'));
+
+      // Labels
+      countEls[k].textContent = counts[k];
+      countEls[k].classList.toggle('done', done);
+      openEls[k].classList.toggle('hidden', !done);
+    });
+  }
+
+  // ── Ripple ────────────────────────────────────────────────────────────────
+  function fireRipple() {
+    rippleEl.classList.remove('firing');
+    void rippleEl.offsetWidth; // reflow to restart animation
+    rippleEl.classList.add('firing');
+  }
+
+  // ── Toast ─────────────────────────────────────────────────────────────────
+  const toastEl = document.getElementById('toast');
+
+  function showToast(key) {
+    const msgs = TOASTS[key];
+    const msg  = msgs[Math.floor(Math.random() * msgs.length)];
+    if (toastTimer) clearTimeout(toastTimer);
+    toastEl.textContent = msg;
+    toastEl.classList.add('visible');
+    toastTimer = setTimeout(() => {
+      toastEl.classList.remove('visible');
+    }, 1600);
+  }
+
+  // ── Tap handler ───────────────────────────────────────────────────────────
+  function handleTap(key) {
+    counts[key]++;
+    const ring = RINGS.find(r => r.key === key);
+    strokeTgt[key] = strokeForCount(counts[key], ring.target);
+    if (counts[key] >= ring.target) glowActive[key] = true;
+
+    saveData();
+    showToast(key);
+    fireRipple();
+    ensureAnimRunning();
+
+    // Haptic on supported devices
+    try { navigator.vibrate && navigator.vibrate(10); } catch (_) {}
+  }
+
+  // ── Init ──────────────────────────────────────────────────────────────────
+  loadData();
+  renderAll();
+  ensureAnimRunning();
+</script>
+</body>
+</html>
